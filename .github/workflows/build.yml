@@ -3,8 +3,12 @@ name: Build Windows Release
 on:
   push:
     branches: ["main", "master"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -27,3 +31,10 @@ jobs:
           name: ExplorerBlankUp-windows
           path: target/release/ExplorerBlankUp.exe
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/release/ExplorerBlankUp.exe
+          generate_release_notes: true
