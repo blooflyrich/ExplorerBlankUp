@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 
-use explorer_blank_up::{config, logger, tray, uia, winutil};
+use explorer_blank_up::{config, logger, tray, uia, updater, winutil};
 
 use std::cell::RefCell;
 
@@ -18,17 +18,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetMessageW, GetSystemMetrics, KillTimer, MessageBoxW, PostQuitMessage, RegisterClassExW,
-    SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, LLMHF_INJECTED,
-    MB_ICONINFORMATION, MB_OK, MSG, MSLLHOOKSTRUCT, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WH_MOUSE_LL,
-    WM_COMMAND, WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+    SetTimer, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, IDYES,
+    LLMHF_INJECTED, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, MB_YESNO, MSG, MSLLHOOKSTRUCT,
+    SM_CXDOUBLECLK, SM_CYDOUBLECLK, WH_MOUSE_LL, WM_COMMAND, WM_DESTROY, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
 };
 
 use config::Config;
 use tray::{
-    TrayIcon, IDM_EXIT, IDM_OPEN_CONFIG, IDM_OPEN_FOLDER, IDM_OPEN_LOG, IDM_RELOAD_CONFIG,
-    IDM_TOGGLE_AUTOSTART, IDM_TOGGLE_ENABLED, WM_APP_TRAY,
+    TrayIcon, IDM_CHECK_UPDATE, IDM_EXIT, IDM_OPEN_CONFIG, IDM_OPEN_FOLDER, IDM_OPEN_LOG,
+    IDM_RELOAD_CONFIG, IDM_TOGGLE_AUTOSTART, IDM_TOGGLE_ENABLED, WM_APP_TRAY,
 };
 use uia::{TargetKind, UiaWorker, Verdict, WM_APP_VERDICT};
+use updater::{UpdateEvent, WM_APP_UPDATE_RESULT};
 use winutil::{
     get_dialog_address, get_window_text, is_window_valid, root_window_at, shell_open, to_wide,
 };
@@ -424,7 +426,13 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_APP_UPDATE_RESULT {
+        handle_update_event(hwnd, lparam);
+        return LRESULT(0);
+    }
+
     let mut handled = false;
+    let mut show_no_log_msg = false;
     APP.with(|cell| {
         if let Ok(mut guard) = cell.try_borrow_mut() {
             if let Some(state) = guard.as_mut() {
@@ -494,14 +502,18 @@ unsafe extern "system" fn wnd_proc(
                                     if p.exists() {
                                         shell_open(&p.to_string_lossy());
                                     } else {
-                                        let txt = to_wide("还没有日志。");
-                                        let cap = to_wide("双击空白返回上级");
-                                        MessageBoxW(hwnd, PCWSTR(txt.as_ptr()), PCWSTR(cap.as_ptr()), MB_OK | MB_ICONINFORMATION);
+                                        show_no_log_msg = true;
                                     }
                                 }
                             }
                             IDM_OPEN_FOLDER => {
                                 shell_open(&config::app_dir().to_string_lossy());
+                            }
+                            IDM_CHECK_UPDATE => {
+                                if !updater::is_busy() {
+                                    logger::log_line("手动检查更新…");
+                                    updater::spawn_check_update(hwnd);
+                                }
                             }
                             IDM_EXIT => {
                                 let _ = DestroyWindow(hwnd);
@@ -529,6 +541,12 @@ unsafe extern "system" fn wnd_proc(
         }
     });
 
+    if show_no_log_msg {
+        let txt = to_wide("还没有日志。");
+        let cap = to_wide("双击空白返回上级");
+        MessageBoxW(hwnd, PCWSTR(txt.as_ptr()), PCWSTR(cap.as_ptr()), MB_OK | MB_ICONINFORMATION);
+    }
+
     if handled {
         LRESULT(0)
     } else {
@@ -536,10 +554,88 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
+unsafe fn handle_update_event(hwnd: HWND, lparam: LPARAM) {
+    let Some(ev) = updater::take_event(lparam) else {
+        return;
+    };
+    let cap = to_wide("双击空白返回上级 - 检查更新");
+    match ev {
+        UpdateEvent::UpToDate { latest_tag } => {
+            updater::end_task();
+            logger::log_line(&format!("当前已是最新版本（{}）", latest_tag));
+            let msg = format!(
+                "当前已是最新版本（v{}）。",
+                updater::CURRENT_VERSION
+            );
+            let txt = to_wide(&msg);
+            MessageBoxW(hwnd, PCWSTR(txt.as_ptr()), PCWSTR(cap.as_ptr()), MB_OK | MB_ICONINFORMATION);
+        }
+        UpdateEvent::UpdateAvailable(info) => {
+            logger::log_line(&format!(
+                "发现新版本 {}（当前 v{}）",
+                info.tag_name,
+                updater::CURRENT_VERSION
+            ));
+            let mut summary = info.notes.trim().to_string();
+            if summary.chars().count() > 600 {
+                summary = summary.chars().take(600).collect::<String>() + "…";
+            }
+            let size_hint = info
+                .asset_size
+                .map(|b| format!("（约 {:.0} KB）", b as f64 / 1024.0))
+                .unwrap_or_default();
+            let prompt = if summary.is_empty() {
+                format!(
+                    "发现新版本：{}{}\n当前版本：v{}\n\n是否立即下载校验并自动替换重启？",
+                    info.tag_name,
+                    size_hint,
+                    updater::CURRENT_VERSION
+                )
+            } else {
+                format!(
+                    "发现新版本：{}{}\n当前版本：v{}\n\n更新说明：\n{}\n\n是否立即下载校验并自动替换重启？",
+                    info.tag_name,
+                    size_hint,
+                    updater::CURRENT_VERSION,
+                    summary
+                )
+            };
+            let txt = to_wide(&prompt);
+            let choice = MessageBoxW(
+                hwnd,
+                PCWSTR(txt.as_ptr()),
+                PCWSTR(cap.as_ptr()),
+                MB_YESNO | MB_ICONINFORMATION,
+            );
+            updater::end_task();
+            if choice == IDYES {
+                logger::log_line(&format!("开始下载并安装 {}", info.tag_name));
+                updater::spawn_download_and_install(hwnd, info);
+            } else {
+                logger::log_line("用户取消更新");
+            }
+        }
+        UpdateEvent::InstallSucceeded { new_tag } => {
+            updater::end_task();
+            logger::log_line(&format!("已替换为 {} 并启动新进程，即将退出旧进程", new_tag));
+            let _ = DestroyWindow(hwnd);
+        }
+        UpdateEvent::Failed { stage, message } => {
+            updater::end_task();
+            logger::log_line(&format!("{}失败：{}", stage, message.replace('\n', " ")));
+            let msg = format!("{}失败：\n\n{}", stage, message);
+            let txt = to_wide(&msg);
+            MessageBoxW(hwnd, PCWSTR(txt.as_ptr()), PCWSTR(cap.as_ptr()), MB_OK | MB_ICONERROR);
+        }
+    }
+}
+
 fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+
+    let post_updated = updater::handle_post_update_startup();
 
     let mutex_name = to_wide("Local\\ExplorerBlankUp_SingleInstance_v2");
     let _mutex = unsafe { CreateMutexW(None, true, PCWSTR(mutex_name.as_ptr())) };
@@ -549,7 +645,11 @@ fn main() {
 
     let cfg = Config::load();
     logger::init(config::writable_data_dir(), cfg.log_enabled);
-    logger::log_line("---- start (Rust native)");
+    if post_updated {
+        logger::log_line(&format!("---- start after update (v{})", updater::CURRENT_VERSION));
+    } else {
+        logger::log_line(&format!("---- start (Rust native v{})", updater::CURRENT_VERSION));
+    }
 
     let hinst = unsafe { GetModuleHandleW(None) }.unwrap_or_default();
     let cls_name = to_wide("ExplorerBlankUpMainWnd");

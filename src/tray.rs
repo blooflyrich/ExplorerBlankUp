@@ -19,10 +19,11 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CheckMenuItem, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
     LoadIconW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, HICON, IDI_APPLICATION,
-    MF_BYCOMMAND, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, TPM_BOTTOMALIGN,
+    MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, TPM_BOTTOMALIGN,
     TPM_RIGHTBUTTON, WM_APP, WM_NULL,
 };
 
+use crate::updater;
 use crate::winutil::to_wide;
 
 pub const WM_APP_TRAY: u32 = WM_APP + 1;
@@ -34,6 +35,7 @@ pub const IDM_OPEN_CONFIG: usize = 1004;
 pub const IDM_OPEN_FOLDER: usize = 1005;
 pub const IDM_TOGGLE_AUTOSTART: usize = 1006;
 pub const IDM_EXIT: usize = 1007;
+pub const IDM_CHECK_UPDATE: usize = 1008;
 
 pub struct TrayIcon {
     hwnd: HWND,
@@ -128,6 +130,20 @@ impl TrayIcon {
                 MF_STRING,
                 IDM_OPEN_FOLDER,
                 PCWSTR(to_wide("打开所在文件夹").as_ptr()),
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let busy = updater::is_busy();
+            let update_label = if busy {
+                format!("正在检查/更新… (v{})", updater::CURRENT_VERSION)
+            } else {
+                format!("检查更新 (v{})", updater::CURRENT_VERSION)
+            };
+            let update_flags = if busy { MF_STRING | MF_GRAYED } else { MF_STRING };
+            let _ = AppendMenuW(
+                menu,
+                update_flags,
+                IDM_CHECK_UPDATE,
+                PCWSTR(to_wide(&update_label).as_ptr()),
             );
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, IDM_EXIT, PCWSTR(to_wide("退出").as_ptr()));
