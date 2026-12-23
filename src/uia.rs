@@ -374,6 +374,29 @@ fn find_up_button(
         .ok()?
     };
 
+    // 0. Windows 11/10 资源管理器：优先按 AutomationId="upButton" 精确定位（与系统语言无关）
+    if kind == TargetKind::Explorer {
+        if let Ok(up_cond) = unsafe {
+            uia.CreatePropertyCondition(
+                UIA_AutomationIdPropertyId,
+                &VARIANT::from(BSTR::from("upButton")),
+            )
+        } {
+            if let Ok(btn) = unsafe { root_el.FindFirst(TreeScope_Descendants, &up_cond) } {
+                let enabled = unsafe {
+                    btn.CurrentIsEnabled()
+                        .map(|b| b.as_bool())
+                        .unwrap_or(false)
+                };
+                if enabled {
+                    return Some(btn);
+                }
+                // upButton 存在但禁用（例如已在顶层），直接返回 None
+                return None;
+            }
+        }
+    }
+
     // 1. 系统现代文件对话框优先按 UpBand 容器精确定位（与系统语言无关）
     if kind == TargetKind::FileDialog {
         if let Ok(upband_cond) = unsafe {
@@ -483,7 +506,23 @@ fn is_up_button_match(kind: TargetKind, name: &str, auto_id: &str) -> bool {
                 || nl.contains("up one level")
                 || nl.contains("parent folder")
         }
-        TargetKind::Explorer => false,
+        TargetKind::Explorer => {
+            if n.contains("后退")
+                || n.contains("前进")
+                || nl.starts_with("back")
+                || nl.starts_with("forward")
+            {
+                return false;
+            }
+            n.starts_with("上移到")
+                || n.starts_with("上一级")
+                || n.starts_with("向上")
+                || nl.starts_with("up to ")
+                || nl == "up"
+                || nl.contains("up one level")
+                || auto_id == "upButton"
+                || auto_id == "UpButton"
+        }
     }
 }
 
@@ -496,20 +535,31 @@ pub fn execute_up_via_uia(uia: &IUIAutomation, root: HWND, kind: TargetKind) {
             unsafe { btn.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }
         {
             if unsafe { invoke.Invoke() }.is_ok() {
+                if kind == TargetKind::Explorer {
+                    crate::logger::log_line("Explorer 已通过 UIA upButton.Invoke 返回上一级");
+                }
                 return;
             }
         }
     }
 
     // 对话框找不到可用向上按钮时安全跳过（不乱发按键）；
+    // Explorer 找不到按钮或 Invoke 失败时回退到 Alt+Up，并记录 SendInput 返回值；
     // 压缩软件白名单兜底：确认当前窗口就是对应压缩软件后再发 Backspace
     match kind {
+        TargetKind::Explorer => {
+            let (sent, expected, err) = winutil::send_alt_up(root);
+            crate::logger::log_line(&format!(
+                "Explorer 回退 Alt+Up sent={}/{} err={}",
+                sent, expected, err
+            ));
+        }
         TargetKind::Archive7Zip
         | TargetKind::ArchiveHaoZip
         | TargetKind::ArchiveWinRar
         | TargetKind::ArchiveBandizip => {
             winutil::send_backspace(root);
         }
-        TargetKind::FileDialog | TargetKind::Explorer => {}
+        TargetKind::FileDialog => {}
     }
 }

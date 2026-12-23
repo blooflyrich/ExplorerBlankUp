@@ -1,0 +1,29 @@
+name: Build Windows Release
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Upload ExplorerBlankUp.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: ExplorerBlankUp-windows
+          path: target/release/ExplorerBlankUp.exe
+          if-no-files-found: error

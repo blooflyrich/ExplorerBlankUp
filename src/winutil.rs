@@ -1,13 +1,13 @@
 use std::path::Path;
 
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, POINT};
+use windows::Win32::Foundation::{BOOL, CloseHandle, GetLastError, HWND, LPARAM, POINT};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_BACK, VK_MENU, VK_UP,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_BACK, VK_LMENU, VK_UP,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -166,17 +166,21 @@ fn key_input(vk: VIRTUAL_KEY, extended: bool, key_up: bool) -> INPUT {
     }
 }
 
-pub fn send_alt_up(root: HWND) {
+pub fn send_alt_up(root: HWND) -> (u32, usize, u32) {
     ensure_foreground(root);
     let inputs = [
-        key_input(VK_MENU, false, false),
+        key_input(VK_LMENU, false, false),
         key_input(VK_UP, true, false),
         key_input(VK_UP, true, true),
-        key_input(VK_MENU, false, true),
+        key_input(VK_LMENU, false, true),
     ];
-    unsafe {
-        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
-    }
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    let err = if sent as usize == inputs.len() {
+        0
+    } else {
+        unsafe { GetLastError().0 }
+    };
+    (sent, inputs.len(), err)
 }
 
 pub fn send_backspace(root: HWND) {

@@ -30,8 +30,7 @@ use tray::{
 };
 use uia::{TargetKind, UiaWorker, Verdict, WM_APP_VERDICT};
 use winutil::{
-    get_dialog_address, get_window_text, is_window_valid, root_window_at, send_alt_up, shell_open,
-    to_wide,
+    get_dialog_address, get_window_text, is_window_valid, root_window_at, shell_open, to_wide,
 };
 
 const TIMER_SETTLE_ID: usize = 1;
@@ -360,11 +359,8 @@ impl AppState {
 
         let elapsed = unsafe { GetTickCount64() }.saturating_sub(self.up_tick);
         match kind {
-            TargetKind::Explorer => {
-                send_alt_up(self.act_root);
-                logger::log_line(&format!("已发送 Alt+Up (+{}ms)", elapsed));
-            }
-            TargetKind::FileDialog
+            TargetKind::Explorer
+            | TargetKind::FileDialog
             | TargetKind::Archive7Zip
             | TargetKind::ArchiveHaoZip
             | TargetKind::ArchiveWinRar
